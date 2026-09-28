@@ -1,0 +1,12 @@
+{
+  "expo": {
+    "name": "Civix",
+    "slug": "civix-app",
+    "version": "2.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "icon": "./assets/civix-logo.png",
+    "splash": { "image": "./assets/civix-logo.png", "resizeMode": "contain", "backgroundColor": "#070707" },
+    "android": { "package": "com.civix.superapp", "adaptiveIcon": { "foregroundImage": "./assets/civix-logo.png", "backgroundColor": "#070707" } }
+  }
+}
