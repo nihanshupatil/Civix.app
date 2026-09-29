@@ -40,10 +40,11 @@ jobs:
       # 4. INSTALL DEPENDENCIES
       # ==========================================
       - name: Install dependencies
-        run: npm install --legacy-peer-deps
+        run: |
+          npm install --legacy-peer-deps
 
       # ==========================================
-      # 5. FIX App.js
+      # 5. FIX KNOWN App.js SYNTAX ERROR
       # ==========================================
       - name: Fix App.js syntax
         shell: bash
@@ -53,16 +54,14 @@ jobs:
             exit 1
           fi
 
-          echo "Checking App.js..."
-
           python3 -c 'from pathlib import Path; p=Path("App.js"); s=p.read_text(); old="marginLeft:7}}"; new="marginLeft:7}});"; s=s.replace(old,new,1) if ("StyleSheet.create" in s and old in s) else s; p.write_text(s)'
 
-          echo "App.js check completed."
+          echo "App.js check complete."
 
       # ==========================================
-      # 6. TEST JAVASCRIPT BUNDLE
+      # 6. TEST JAVASCRIPT / METRO
       # ==========================================
-      - name: Test production JavaScript bundle
+      - name: Test JavaScript bundle
         env:
           NODE_ENV: production
           CI: "1"
@@ -75,7 +74,7 @@ jobs:
             --output-dir dist
 
       # ==========================================
-      # 7. GENERATE CLEAN ANDROID PROJECT
+      # 7. CLEAN EXPO PREBUILD
       # ==========================================
       - name: Generate Android project
         env:
@@ -90,9 +89,15 @@ jobs:
             --non-interactive
 
       # ==========================================
-      # 8. CONFIGURE DEBUG APK TO INCLUDE JS
+      # 8. CONFIGURE RELEASE APK
+      #
+      # Release automatically bundles JS.
+      #
+      # We only replace the release signing
+      # configuration with Android's debug key.
+      # This avoids needing a production keystore.
       # ==========================================
-      - name: Configure debug JavaScript bundling
+      - name: Configure APK signing
         shell: bash
         run: |
           if [ ! -f "android/app/build.gradle" ]; then
@@ -100,22 +105,32 @@ jobs:
             exit 1
           fi
 
-          python3 -c 'from pathlib import Path; p=Path("android/app/build.gradle"); s=p.read_text(); s=s.replace("bundleInDebug true",""); s=s.replace("debuggableVariants = [\"debug\"]","debuggableVariants = []"); s=s.replace("debuggableVariants = ['"'"'debug'"'"']","debuggableVariants = []"); s=s.replace("react {","react {\n        debuggableVariants = []",1) if ("react {" in s and "debuggableVariants" not in s) else s; p.write_text(s)'
+          echo "Configuring release APK..."
+
+          sed -i \
+            's/signingConfig signingConfigs.release/signingConfig signingConfigs.debug/g' \
+            android/app/build.gradle
+
+          sed -i \
+            's/minifyEnabled true/minifyEnabled false/g' \
+            android/app/build.gradle
 
           echo ""
-          echo "===== React Gradle configuration ====="
+          echo "===== RELEASE CONFIGURATION ====="
 
-          grep -A 12 -B 2 "react {" android/app/build.gradle || true
+          grep -A 20 \
+            "buildTypes" \
+            android/app/build.gradle || true
 
           echo ""
-          echo "===== Checking invalid bundleInDebug setting ====="
+          echo "===== SIGNING CONFIG REFERENCES ====="
 
-          if grep -q "bundleInDebug" android/app/build.gradle; then
-            echo "ERROR: bundleInDebug is still present"
-            exit 1
-          fi
+          grep -n \
+            "signingConfig" \
+            android/app/build.gradle || true
 
-          echo "Configuration OK."
+          echo ""
+          echo "Release APK configuration complete."
 
       # ==========================================
       # 9. VERIFY GRADLE
@@ -127,22 +142,26 @@ jobs:
           ./gradlew --version
 
       # ==========================================
-      # 10. BUILD DEBUG APK
+      # 10. BUILD RELEASE APK
+      #
+      # IMPORTANT:
+      # Release build packages index.android.bundle
+      # automatically.
       # ==========================================
-      - name: Build debug APK
+      - name: Build APK
         working-directory: android
         env:
           NODE_ENV: production
         run: |
           chmod +x gradlew
 
-          ./gradlew :app:assembleDebug \
+          ./gradlew :app:assembleRelease \
             --no-daemon \
             --stacktrace \
             --console=plain
 
       # ==========================================
-      # 11. FIND APK
+      # 11. VERIFY APK
       # ==========================================
       - name: Find APK
         if: success()
@@ -156,7 +175,43 @@ jobs:
             -print
 
       # ==========================================
-      # 12. PREPARE APK
+      # 12. VERIFY BUNDLE EXISTS IN APK
+      # ==========================================
+      - name: Verify JavaScript bundle
+        if: success()
+        shell: bash
+        run: |
+          APK=$(find android/app/build/outputs/apk \
+            -type f \
+            -name "*.apk" \
+            | head -n 1)
+
+          if [ -z "$APK" ]; then
+            echo "ERROR: APK not found."
+            exit 1
+          fi
+
+          echo "APK:"
+          echo "$APK"
+
+          echo ""
+          echo "Checking APK contents..."
+
+          if unzip -l "$APK" | grep -q "assets/index.android.bundle"; then
+            echo ""
+            echo "=========================================="
+            echo "SUCCESS: index.android.bundle FOUND"
+            echo "=========================================="
+          else
+            echo ""
+            echo "=========================================="
+            echo "ERROR: index.android.bundle NOT FOUND"
+            echo "=========================================="
+            exit 1
+          fi
+
+      # ==========================================
+      # 13. PREPARE APK
       # ==========================================
       - name: Prepare APK
         if: success()
@@ -174,17 +229,17 @@ jobs:
             exit 1
           fi
 
-          echo "APK found:"
-          echo "$APK"
-
           cp "$APK" artifacts/Civix.apk
 
           echo ""
-          echo "Final APK:"
+          echo "=========================================="
+          echo "CIVIX APK READY"
+          echo "=========================================="
+
           ls -lh artifacts/Civix.apk
 
       # ==========================================
-      # 13. UPLOAD APK
+      # 14. UPLOAD APK
       # ==========================================
       - name: Upload APK
         if: success()
@@ -196,13 +251,13 @@ jobs:
           retention-days: 30
 
       # ==========================================
-      # 14. UPLOAD LOG IF BUILD FAILS
+      # 15. SAVE BUILD LOGS IF SOMETHING FAILS
       # ==========================================
-      - name: Upload Android build logs
+      - name: Upload diagnostic files
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: Civix-Build-Logs
+          name: Civix-Build-Diagnostic
           path: |
             android/app/build/outputs/**
             android/build/**
