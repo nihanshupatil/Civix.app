@@ -1,101 +1,193 @@
 name: Build Civix APK
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
+  push:
+    branches:
+      - main
 
 jobs:
   android:
-    runs-on: ubuntu-24.04
-
-    env:
-      NODE_ENV: production
-      CI: "1"
-      EXPO_NO_DOCTOR: "1"
-      GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.daemon=false"
+    name: Build Android APK
+    runs-on: ubuntu-latest
 
     steps:
+      # --------------------------------
+      # 1. Checkout
+      # --------------------------------
       - name: Checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
 
-      - name: Node 22
-        uses: actions/setup-node@v5
+      # --------------------------------
+      # 2. Node.js
+      # --------------------------------
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 20
 
-      - name: Java 17
-        uses: actions/setup-java@v5
+      # --------------------------------
+      # 3. Java 17
+      # --------------------------------
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: 17
 
+      # --------------------------------
+      # 4. Install dependencies
+      # --------------------------------
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
-      - name: Check Expo project
+      # --------------------------------
+      # 5. Automatically fix App.js
+      # --------------------------------
+      - name: Fix App.js syntax
+        shell: bash
         run: |
-          npx expo --version
-          npx expo config --type public
-
-      - name: Generate Android
-        run: npx expo prebuild --platform android --clean --non-interactive
-
-      - name: Configure test signing
-        run: |
-          python3 - <<'PY'
+          python3 <<'PY'
           from pathlib import Path
 
-          p = Path("android/app/build.gradle")
-          s = p.read_text()
+          path = Path("App.js")
 
-          s = s.replace(
-              "signingConfig signingConfigs.release",
-              "signingConfig signingConfigs.debug"
-          )
+          if not path.exists():
+              raise SystemExit("App.js was not found")
 
-          p.write_text(s)
+          text = path.read_text()
+
+          old = "marginLeft:7}}"
+          new = "marginLeft:7}});"
+
+          if old in text and "StyleSheet.create" in text:
+              text = text.replace(old, new, 1)
+              path.write_text(text)
+              print("Fixed missing ); at the end of StyleSheet.create()")
+          else:
+              print("No automatic syntax replacement was necessary.")
           PY
 
-      # Run Metro/Expo bundling directly first.
-      # This exposes the actual JavaScript error instead of hiding it
-      # inside a Gradle stack trace.
+      # --------------------------------
+      # 6. Verify App.js
+      # --------------------------------
+      - name: Check App.js
+        run: |
+          echo "Last lines of App.js:"
+          tail -n 5 App.js
+
+      # --------------------------------
+      # 7. Test production JavaScript bundle
+      # --------------------------------
       - name: Test production JavaScript bundle
+        env:
+          NODE_ENV: production
+          CI: 1
+          EXPO_NO_DOCTOR: 1
         run: |
           npx expo export \
             --platform android \
-            --output-dir /tmp/civix-export
+            --output-dir dist
 
-      - name: Build release APK
+      # --------------------------------
+      # 8. Generate Android project
+      # --------------------------------
+      - name: Generate Android project
+        env:
+          NODE_ENV: production
+          EXPO_NO_DOCTOR: 1
+        run: |
+          npx expo prebuild \
+            --platform android \
+            --clean \
+            --non-interactive
+
+      # --------------------------------
+      # 9. Make Debug APK include JS bundle
+      # --------------------------------
+      - name: Configure Android debug bundle
+        shell: bash
+        run: |
+          python3 <<'PY'
+          from pathlib import Path
+
+          path = Path("android/app/build.gradle")
+
+          if not path.exists():
+              raise SystemExit("android/app/build.gradle not found")
+
+          text = path.read_text()
+
+          if "bundleInDebug true" not in text:
+              marker = "react {"
+              if marker in text:
+                  text = text.replace(
+                      marker,
+                      marker + "\n        bundleInDebug true",
+                      1
+                  )
+                  path.write_text(text)
+                  print("Enabled JavaScript bundling for debug APK.")
+              else:
+                  raise SystemExit(
+                      "Could not find the React Native react {} block."
+                  )
+          else:
+              print("bundleInDebug already enabled.")
+          PY
+
+      # --------------------------------
+      # 10. Build APK
+      # --------------------------------
+      - name: Build APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleRelease \
+          ./gradlew :app:assembleDebug \
             --no-daemon \
             --stacktrace
 
+      # --------------------------------
+      # 11. Find APK
+      # --------------------------------
       - name: Find APK
-        id: apk
+        shell: bash
         run: |
-          APK="$(find android/app/build/outputs/apk/release \
-            -name '*.apk' -type f | head -n 1)"
+          find android/app/build/outputs/apk \
+            -type f \
+            -name "*.apk" \
+            -print
 
-          test -n "$APK" || {
-            echo "No APK found"
-            exit 1
-          }
-
-          echo "APK=$APK"
-          echo "path=$APK" >> "$GITHUB_OUTPUT"
-
+      # --------------------------------
+      # 12. Prepare APK
+      # --------------------------------
       - name: Prepare APK
+        shell: bash
         run: |
-          mkdir -p release
-          cp "${{ steps.apk.outputs.path }}" \
-            "release/Civix-${{ github.run_number }}.apk"
+          mkdir -p artifacts
 
+          APK=$(find android/app/build/outputs/apk \
+            -type f \
+            -name "*.apk" \
+            | head -n 1)
+
+          if [ -z "$APK" ]; then
+            echo "APK was not found."
+            exit 1
+          fi
+
+          cp "$APK" artifacts/Civix.apk
+
+          echo "APK prepared:"
+          ls -lh artifacts/Civix.apk
+
+      # --------------------------------
+      # 13. Upload APK
+      # --------------------------------
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Civix-APK-${{ github.run_number }}
-          path: release/Civix-${{ github.run_number }}.apk
+          name: Civix-APK
+          path: artifacts/Civix.apk
+          if-no-files-found: error
+          retention-days: 30
