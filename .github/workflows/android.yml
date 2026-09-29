@@ -2,8 +2,7 @@ name: Build Civix APK
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -13,17 +12,19 @@ jobs:
   android-apk:
     name: Build Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - name: Checkout source
         uses: actions/checkout@v4
 
+      # Do NOT use setup-node's npm cache here.
+      # The cache requires package-lock.json/yarn.lock to already exist,
+      # which caused the previous workflow to fail before npm install.
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 18
-          cache: npm
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -31,13 +32,22 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Show project files
+        run: |
+          echo "Working directory: $PWD"
+          echo "Project files:"
+          ls -la
+          test -f package.json || (echo "ERROR: package.json not found" && exit 1)
+
       - name: Install dependencies
-        run: npm install --legacy-peer-deps --no-audit --no-fund
+        run: |
+          npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Generate Android project
-        run: npx expo prebuild --platform android --clean --non-interactive
         env:
           CI: '1'
+        run: |
+          npx expo prebuild --platform android --clean --non-interactive
 
       - name: Build release APK
         working-directory: android
@@ -55,19 +65,23 @@ jobs:
         shell: bash
         run: |
           APK=$(find android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)
+
           if [ -z "$APK" ]; then
-            echo "No APK was produced."
+            echo "ERROR: No APK was produced."
+            find android/app/build/outputs -type f 2>/dev/null || true
             exit 1
           fi
+
+          echo "Found APK: $APK"
           echo "apk=$APK" >> "$GITHUB_OUTPUT"
-          echo "APK: $APK"
 
       - name: Rename APK
         shell: bash
         run: |
           cp "${{ steps.apk.outputs.apk }}" "Civix-${{ github.run_number }}.apk"
+          ls -lh "Civix-${{ github.run_number }}.apk"
 
-      - name: Upload APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Civix-APK-${{ github.run_number }}
@@ -77,6 +91,8 @@ jobs:
 
       - name: Build summary
         run: |
-          echo "## Civix APK built successfully" >> "$GITHUB_STEP_SUMMARY"
+          echo "## ✅ Civix APK built successfully" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "Download **Civix-${{ github.run_number }}.apk** from the Artifacts section of this workflow run." >> "$GITHUB_STEP_SUMMARY"
+          echo "**APK:** Civix-${{ github.run_number }}.apk" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "Open the **Artifacts** section of this workflow run to download the APK." >> "$GITHUB_STEP_SUMMARY"
