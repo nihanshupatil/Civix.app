@@ -14,13 +14,13 @@ jobs:
     steps:
 
       # ==========================================
-      # CHECKOUT
+      # 1. CHECKOUT
       # ==========================================
       - name: Checkout
         uses: actions/checkout@v4
 
       # ==========================================
-      # NODE.JS
+      # 2. NODE.JS
       # ==========================================
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -28,7 +28,7 @@ jobs:
           node-version: 18
 
       # ==========================================
-      # JAVA 17
+      # 3. JAVA 17
       # ==========================================
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -37,30 +37,174 @@ jobs:
           java-version: 17
 
       # ==========================================
-      # INSTALL DEPENDENCIES
+      # 4. INSTALL DEPENDENCIES
       # ==========================================
       - name: Install dependencies
-        run: |
-          npm install --legacy-peer-deps
+        run: npm install --legacy-peer-deps
 
       # ==========================================
-      # FIX KNOWN APP.JS SYNTAX ERROR
+      # 5. FIX App.js
       # ==========================================
       - name: Fix App.js syntax
         shell: bash
         run: |
-          python3 <<'PY'
-          from pathlib import Path
+          if [ ! -f "App.js" ]; then
+            echo "ERROR: App.js not found"
+            exit 1
+          fi
 
-          path = Path("App.js")
+          echo "Checking App.js..."
 
-          if not path.exists():
-              raise SystemExit("App.js was not found.")
+          python3 -c 'from pathlib import Path; p=Path("App.js"); s=p.read_text(); old="marginLeft:7}}"; new="marginLeft:7}});"; s=s.replace(old,new,1) if ("StyleSheet.create" in s and old in s) else s; p.write_text(s)'
 
-          text = path.read_text()
+          echo "App.js check completed."
 
-          old = "marginLeft:7}}"
-          new = "marginLeft:7}});"
+      # ==========================================
+      # 6. TEST JAVASCRIPT BUNDLE
+      # ==========================================
+      - name: Test production JavaScript bundle
+        env:
+          NODE_ENV: production
+          CI: "1"
+          EXPO_NO_DOCTOR: "1"
+        run: |
+          rm -rf dist
 
-          if "StyleSheet.create" in text and old in text:
-              text =
+          npx expo export \
+            --platform android \
+            --output-dir dist
+
+      # ==========================================
+      # 7. GENERATE CLEAN ANDROID PROJECT
+      # ==========================================
+      - name: Generate Android project
+        env:
+          NODE_ENV: production
+          EXPO_NO_DOCTOR: "1"
+        run: |
+          rm -rf android
+
+          npx expo prebuild \
+            --platform android \
+            --clean \
+            --non-interactive
+
+      # ==========================================
+      # 8. CONFIGURE DEBUG APK TO INCLUDE JS
+      # ==========================================
+      - name: Configure debug JavaScript bundling
+        shell: bash
+        run: |
+          if [ ! -f "android/app/build.gradle" ]; then
+            echo "ERROR: android/app/build.gradle not found"
+            exit 1
+          fi
+
+          python3 -c 'from pathlib import Path; p=Path("android/app/build.gradle"); s=p.read_text(); s=s.replace("bundleInDebug true",""); s=s.replace("debuggableVariants = [\"debug\"]","debuggableVariants = []"); s=s.replace("debuggableVariants = ['"'"'debug'"'"']","debuggableVariants = []"); s=s.replace("react {","react {\n        debuggableVariants = []",1) if ("react {" in s and "debuggableVariants" not in s) else s; p.write_text(s)'
+
+          echo ""
+          echo "===== React Gradle configuration ====="
+
+          grep -A 12 -B 2 "react {" android/app/build.gradle || true
+
+          echo ""
+          echo "===== Checking invalid bundleInDebug setting ====="
+
+          if grep -q "bundleInDebug" android/app/build.gradle; then
+            echo "ERROR: bundleInDebug is still present"
+            exit 1
+          fi
+
+          echo "Configuration OK."
+
+      # ==========================================
+      # 9. VERIFY GRADLE
+      # ==========================================
+      - name: Verify Gradle
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --version
+
+      # ==========================================
+      # 10. BUILD DEBUG APK
+      # ==========================================
+      - name: Build debug APK
+        working-directory: android
+        env:
+          NODE_ENV: production
+        run: |
+          chmod +x gradlew
+
+          ./gradlew :app:assembleDebug \
+            --no-daemon \
+            --stacktrace \
+            --console=plain
+
+      # ==========================================
+      # 11. FIND APK
+      # ==========================================
+      - name: Find APK
+        if: success()
+        shell: bash
+        run: |
+          echo "Searching for APK..."
+
+          find android/app/build/outputs/apk \
+            -type f \
+            -name "*.apk" \
+            -print
+
+      # ==========================================
+      # 12. PREPARE APK
+      # ==========================================
+      - name: Prepare APK
+        if: success()
+        shell: bash
+        run: |
+          mkdir -p artifacts
+
+          APK=$(find android/app/build/outputs/apk \
+            -type f \
+            -name "*.apk" \
+            | head -n 1)
+
+          if [ -z "$APK" ]; then
+            echo "ERROR: APK was not found."
+            exit 1
+          fi
+
+          echo "APK found:"
+          echo "$APK"
+
+          cp "$APK" artifacts/Civix.apk
+
+          echo ""
+          echo "Final APK:"
+          ls -lh artifacts/Civix.apk
+
+      # ==========================================
+      # 13. UPLOAD APK
+      # ==========================================
+      - name: Upload APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Civix-APK
+          path: artifacts/Civix.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      # ==========================================
+      # 14. UPLOAD LOG IF BUILD FAILS
+      # ==========================================
+      - name: Upload Android build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Civix-Build-Logs
+          path: |
+            android/app/build/outputs/**
+            android/build/**
+          if-no-files-found: ignore
+          retention-days: 7
