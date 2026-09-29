@@ -2,13 +2,12 @@ name: Build Civix APK
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 jobs:
   android:
-    name: Build Android APK
+    name: Build installable Civix APK
     runs-on: ubuntu-24.04
 
     env:
@@ -33,59 +32,63 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Show environment
-        run: |
-          node --version
-          npm --version
-          java -version
-          echo "NODE_ENV=$NODE_ENV"
-
       - name: Install dependencies
         run: npm install --legacy-peer-deps
 
-      - name: Expo prebuild
+      - name: Generate Android project
         run: npx expo prebuild --platform android --clean --non-interactive
 
-      - name: Verify Android project
+      # Expo/React Native normally treats the debug variant as a development
+      # build and expects Metro to provide the JS bundle. This APK is meant to
+      # be installed directly, so make debug bundle the JS into the APK.
+      - name: Configure debug APK to embed JavaScript
+        shell: bash
         run: |
-          test -f android/gradlew
-          test -f android/app/build.gradle
-          echo "Android project generated successfully"
+          python3 - <<'PY'
+          from pathlib import Path
 
-      - name: Build APK
+          p = Path("android/app/build.gradle")
+          s = p.read_text()
+
+          old = 'debuggableVariants = ["debug"]'
+          if old in s:
+              s = s.replace(old, 'debuggableVariants = []')
+              p.write_text(s)
+              print("Changed React Native debuggableVariants to []")
+          else:
+              print("debuggableVariants = [\"debug\"] not found; continuing")
+          PY
+
+          grep -n "debuggableVariants" android/app/build.gradle || true
+
+      - name: Verify JS bundle task
+        working-directory: android
+        run: ./gradlew :app:tasks --all | grep -E 'bundleDebugJsAndAssets|assembleDebug' || true
+
+      - name: Build installable debug APK
         working-directory: android
         run: |
           chmod +x gradlew
+          ./gradlew :app:assembleDebug --no-daemon --stacktrace --warning-mode all
 
-          ./gradlew assembleDebug \
-            --no-daemon \
-            --stacktrace \
-            --warning-mode all
-
-      - name: Locate APK
-        id: apk
+      - name: Verify APK contains JavaScript bundle
         run: |
-          APK=$(find android/app/build/outputs/apk -type f -name "*.apk" | head -n 1)
-
-          if [ -z "$APK" ]; then
-            echo "ERROR: APK was not generated."
-            find android/app/build/outputs -type f 2>/dev/null || true
+          APK=$(find android/app/build/outputs/apk/debug -type f -name '*.apk' | head -n 1)
+          test -n "$APK"
+          echo "APK: $APK"
+          unzip -l "$APK" | grep -E 'assets/index\.android\.bundle|assets/.*\.bundle' || {
+            echo "ERROR: JavaScript bundle was not packaged into the APK."
             exit 1
-          fi
-
-          echo "APK found: $APK"
-          echo "apk_path=$APK" >> "$GITHUB_OUTPUT"
+          }
 
       - name: Rename APK
         run: |
           mkdir -p release
+          cp "$(find android/app/build/outputs/apk/debug -type f -name '*.apk' | head -n 1)" \
+             "release/Civix-${{ github.run_number }}.apk"
+          ls -lh release/Civix-${{ github.run_number }}.apk
 
-          cp "${{ steps.apk.outputs.apk_path }}" \
-            "release/Civix-${{ github.run_number }}.apk"
-
-          ls -lh release/
-
-      - name: Upload APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: Civix-APK-${{ github.run_number }}
@@ -94,8 +97,10 @@ jobs:
 
       - name: Build summary
         run: |
-          echo "## 🚀 Civix APK" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "Build: #${{ github.run_number }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "APK is available in the **Artifacts** section of this workflow run." >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo '## Civix APK ready'
+            echo ''
+            echo 'The APK includes the JavaScript bundle and can run without Metro.'
+            echo ''
+            echo 'Download it from the Artifacts section of this workflow run.'
+          } >> "$GITHUB_STEP_SUMMARY"
