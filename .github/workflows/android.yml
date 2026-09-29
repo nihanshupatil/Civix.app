@@ -1,4 +1,4 @@
-name: Build Installable Civix APK
+name: Build Civix Standalone APK
 
 on:
   push:
@@ -7,13 +7,16 @@ on:
 
 jobs:
   android:
-    name: Build standalone Android APK
+    name: Build Civix APK
     runs-on: ubuntu-24.04
 
     env:
       NODE_ENV: production
       CI: "1"
-      GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dorg.gradle.daemon=false"
+      GRADLE_OPTS: >-
+        -Dorg.gradle.jvmargs=-Xmx4096m
+        -XX:MaxMetaspaceSize=1024m
+        -Dorg.gradle.daemon=false
 
     steps:
       - name: Checkout source
@@ -42,11 +45,40 @@ jobs:
       - name: Generate Android project
         run: npx expo prebuild --platform android --clean --non-interactive
 
-      # IMPORTANT:
-      # Do NOT build assembleDebug. Expo/React Native debug builds normally
-      # expect Metro. A directly installable APK must use the release variant,
-      # whose Gradle React Native task bundles index.android.bundle into the APK.
-      - name: Build standalone release APK
+      # Expo's generated release config expects a real release keystore.
+      # We are building an installable test APK, so sign the RELEASE variant
+      # with the generated debug keystore. This does NOT make it a Play Store
+      # production-signed artifact, but it DOES preserve the release variant,
+      # which bundles JavaScript into the APK and works without Metro.
+      - name: Configure installable release signing
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("android/app/build.gradle")
+          s = p.read_text()
+
+          old = "signingConfig signingConfigs.release"
+          new = "signingConfig signingConfigs.debug"
+
+          if old in s:
+              s = s.replace(old, new)
+
+          p.write_text(s)
+          print("Release variant configured to use the generated debug keystore.")
+          PY
+
+          grep -n -A8 -B3 "buildTypes" android/app/build.gradle || true
+
+      - name: Verify release JavaScript bundling is enabled
+        working-directory: android
+        run: |
+          ./gradlew :app:bundleReleaseJsAndAssets \
+            --no-daemon \
+            --stacktrace
+
+      - name: Build installable release APK
         working-directory: android
         run: |
           chmod +x gradlew
@@ -55,24 +87,34 @@ jobs:
             --stacktrace \
             --warning-mode all
 
-      - name: Locate release APK
+      - name: Locate APK
         id: apk
         run: |
           APK="$(find android/app/build/outputs/apk/release -type f -name '*.apk' | head -n 1)"
 
           if [ -z "$APK" ]; then
-            echo "ERROR: Release APK was not generated."
+            echo "ERROR: No release APK was generated."
             find android/app/build/outputs -type f 2>/dev/null || true
             exit 1
           fi
 
-          echo "Found APK: $APK"
+          echo "APK found: $APK"
           echo "apk_path=$APK" >> "$GITHUB_OUTPUT"
 
-      - name: Verify APK is non-empty
+      - name: Verify APK
         run: |
-          test -s "${{ steps.apk.outputs.apk_path }}"
-          ls -lh "${{ steps.apk.outputs.apk_path }}"
+          APK="${{ steps.apk.outputs.apk_path }}"
+          test -s "$APK"
+          echo "APK size:"
+          ls -lh "$APK"
+
+          # Confirm the APK contains the React Native/Expo Android bundle.
+          if unzip -l "$APK" | grep -Eq 'assets/(index\.android\.bundle|.*\.bundle)'; then
+            echo "JavaScript bundle is packaged in the APK."
+          else
+            echo "ERROR: No JavaScript bundle was found inside the APK."
+            exit 1
+          fi
 
       - name: Rename APK
         run: |
@@ -92,7 +134,10 @@ jobs:
           {
             echo "## Civix APK"
             echo
-            echo "Standalone release APK built successfully."
+            echo "Standalone release-variant APK built successfully."
             echo
             echo "**Artifact:** Civix-APK-${{ github.run_number }}"
+            echo
+            echo "This APK is signed with the debug keystore for direct testing."
+            echo "It is not a Play Store production-signed artifact."
           } >> "$GITHUB_STEP_SUMMARY"
