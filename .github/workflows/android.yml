@@ -44,7 +44,7 @@ jobs:
           npm install --legacy-peer-deps
 
       # ==========================================
-      # 5. FIX KNOWN App.js SYNTAX ERROR
+      # 5. FIX KNOWN APP.JS SYNTAX
       # ==========================================
       - name: Fix App.js syntax
         shell: bash
@@ -56,116 +56,100 @@ jobs:
 
           python3 -c 'from pathlib import Path; p=Path("App.js"); s=p.read_text(); old="marginLeft:7}}"; new="marginLeft:7}});"; s=s.replace(old,new,1) if ("StyleSheet.create" in s and old in s) else s; p.write_text(s)'
 
-          echo "App.js check complete."
+          echo "App.js checked."
 
       # ==========================================
-      # 6. TEST JAVASCRIPT / METRO
+      # 6. VERIFY JAVASCRIPT
       # ==========================================
-      - name: Test JavaScript bundle
+      - name: Verify JavaScript
         env:
           NODE_ENV: production
           CI: "1"
           EXPO_NO_DOCTOR: "1"
         run: |
-          rm -rf dist
-
           npx expo export \
             --platform android \
             --output-dir dist
 
       # ==========================================
-      # 7. CLEAN EXPO PREBUILD
+      # 7. GENERATE CLEAN ANDROID PROJECT
       # ==========================================
       - name: Generate Android project
         env:
           NODE_ENV: production
           EXPO_NO_DOCTOR: "1"
         run: |
-          rm -rf android
-
           npx expo prebuild \
             --platform android \
             --clean \
             --non-interactive
 
       # ==========================================
-      # 8. CONFIGURE RELEASE APK
-      #
-      # Release automatically bundles JS.
-      #
-      # We only replace the release signing
-      # configuration with Android's debug key.
-      # This avoids needing a production keystore.
+      # 8. CREATE ANDROID ASSETS DIRECTORY
       # ==========================================
-      - name: Configure APK signing
-        shell: bash
+      - name: Prepare Android bundle directory
         run: |
-          if [ ! -f "android/app/build.gradle" ]; then
-            echo "ERROR: android/app/build.gradle not found"
+          mkdir -p android/app/src/main/assets
+
+          rm -f android/app/src/main/assets/index.android.bundle
+
+          echo "Android assets directory ready."
+
+      # ==========================================
+      # 9. MANUALLY CREATE JS BUNDLE
+      # ==========================================
+      - name: Create JavaScript bundle
+        env:
+          NODE_ENV: production
+        run: |
+          npx react-native bundle \
+            --platform android \
+            --dev false \
+            --entry-file node_modules/expo/AppEntry.js \
+            --bundle-output android/app/src/main/assets/index.android.bundle \
+            --assets-dest android/app/src/main/res
+
+      # ==========================================
+      # 10. VERIFY BUNDLE
+      # ==========================================
+      - name: Verify JavaScript bundle
+        run: |
+          if [ ! -f "android/app/src/main/assets/index.android.bundle" ]; then
+            echo "ERROR: JavaScript bundle was not created."
             exit 1
           fi
 
-          echo "Configuring release APK..."
+          echo "JavaScript bundle successfully created."
 
-          sed -i \
-            's/signingConfig signingConfigs.release/signingConfig signingConfigs.debug/g' \
-            android/app/build.gradle
-
-          sed -i \
-            's/minifyEnabled true/minifyEnabled false/g' \
-            android/app/build.gradle
-
-          echo ""
-          echo "===== RELEASE CONFIGURATION ====="
-
-          grep -A 20 \
-            "buildTypes" \
-            android/app/build.gradle || true
-
-          echo ""
-          echo "===== SIGNING CONFIG REFERENCES ====="
-
-          grep -n \
-            "signingConfig" \
-            android/app/build.gradle || true
-
-          echo ""
-          echo "Release APK configuration complete."
+          ls -lh \
+            android/app/src/main/assets/index.android.bundle
 
       # ==========================================
-      # 9. VERIFY GRADLE
-      # ==========================================
-      - name: Verify Gradle
-        working-directory: android
-        run: |
-          chmod +x gradlew
-          ./gradlew --version
-
-      # ==========================================
-      # 10. BUILD RELEASE APK
+      # 11. BUILD NORMAL DEBUG APK
       #
-      # IMPORTANT:
-      # Release build packages index.android.bundle
-      # automatically.
+      # Android automatically uses the debug
+      # signing key.
+      #
+      # JavaScript is already physically inside
+      # the APK project, so Metro is NOT needed.
       # ==========================================
-      - name: Build APK
+      - name: Build debug APK
         working-directory: android
         env:
           NODE_ENV: production
         run: |
           chmod +x gradlew
 
-          ./gradlew :app:assembleRelease \
+          ./gradlew :app:assembleDebug \
             --no-daemon \
             --stacktrace \
             --console=plain
 
       # ==========================================
-      # 11. VERIFY APK
+      # 12. FIND APK
       # ==========================================
       - name: Find APK
         if: success()
-        shell: bash
         run: |
           echo "Searching for APK..."
 
@@ -175,9 +159,9 @@ jobs:
             -print
 
       # ==========================================
-      # 12. VERIFY BUNDLE EXISTS IN APK
+      # 13. VERIFY APK CONTAINS BUNDLE
       # ==========================================
-      - name: Verify JavaScript bundle
+      - name: Verify APK contains JavaScript
         if: success()
         shell: bash
         run: |
@@ -195,27 +179,27 @@ jobs:
           echo "$APK"
 
           echo ""
-          echo "Checking APK contents..."
+          echo "Checking APK for index.android.bundle..."
 
-          if unzip -l "$APK" | grep -q "assets/index.android.bundle"; then
+          unzip -l "$APK" | grep "index.android.bundle"
+
+          if [ $? -ne 0 ]; then
             echo ""
-            echo "=========================================="
-            echo "SUCCESS: index.android.bundle FOUND"
-            echo "=========================================="
-          else
-            echo ""
-            echo "=========================================="
-            echo "ERROR: index.android.bundle NOT FOUND"
-            echo "=========================================="
+            echo "ERROR: index.android.bundle is NOT inside APK."
             exit 1
           fi
 
+          echo ""
+          echo "=========================================="
+          echo "SUCCESS"
+          echo "index.android.bundle is inside the APK."
+          echo "=========================================="
+
       # ==========================================
-      # 13. PREPARE APK
+      # 14. PREPARE APK
       # ==========================================
       - name: Prepare APK
         if: success()
-        shell: bash
         run: |
           mkdir -p artifacts
 
@@ -225,7 +209,7 @@ jobs:
             | head -n 1)
 
           if [ -z "$APK" ]; then
-            echo "ERROR: APK was not found."
+            echo "ERROR: APK not found."
             exit 1
           fi
 
@@ -239,7 +223,7 @@ jobs:
           ls -lh artifacts/Civix.apk
 
       # ==========================================
-      # 14. UPLOAD APK
+      # 15. UPLOAD APK
       # ==========================================
       - name: Upload APK
         if: success()
@@ -251,13 +235,13 @@ jobs:
           retention-days: 30
 
       # ==========================================
-      # 15. SAVE BUILD LOGS IF SOMETHING FAILS
+      # 16. UPLOAD DIAGNOSTICS ON FAILURE
       # ==========================================
-      - name: Upload diagnostic files
+      - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: Civix-Build-Diagnostic
+          name: Civix-Build-Diagnostics
           path: |
             android/app/build/outputs/**
             android/build/**
