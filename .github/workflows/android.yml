@@ -12,38 +12,40 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # --------------------------------
-      # 1. Checkout
-      # --------------------------------
+
+      # ==============================
+      # Checkout
+      # ==============================
       - name: Checkout
         uses: actions/checkout@v4
 
-      # --------------------------------
-      # 2. Node.js
-      # --------------------------------
+      # ==============================
+      # Node.js
+      # ==============================
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 20
 
-      # --------------------------------
-      # 3. Java 17
-      # --------------------------------
+      # ==============================
+      # Java 17
+      # ==============================
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
 
-      # --------------------------------
-      # 4. Install dependencies
-      # --------------------------------
+      # ==============================
+      # Install dependencies
+      # ==============================
       - name: Install dependencies
-        run: npm install --legacy-peer-deps
+        run: |
+          npm install --legacy-peer-deps
 
-      # --------------------------------
-      # 5. Automatically fix App.js
-      # --------------------------------
+      # ==============================
+      # Fix known App.js syntax error
+      # ==============================
       - name: Fix App.js syntax
         shell: bash
         run: |
@@ -53,114 +55,84 @@ jobs:
           path = Path("App.js")
 
           if not path.exists():
-              raise SystemExit("App.js was not found")
+              raise SystemExit("App.js not found")
 
           text = path.read_text()
 
+          # Fix the missing closing parenthesis:
+          # StyleSheet.create({...}}
+          # ->
+          # StyleSheet.create({...}});
           old = "marginLeft:7}}"
           new = "marginLeft:7}});"
 
-          if old in text and "StyleSheet.create" in text:
+          if old in text:
               text = text.replace(old, new, 1)
               path.write_text(text)
-              print("Fixed missing ); at the end of StyleSheet.create()")
+              print("App.js syntax fixed.")
           else:
-              print("No automatic syntax replacement was necessary.")
+              print("No App.js replacement needed.")
           PY
 
-      # --------------------------------
-      # 6. Verify App.js
-      # --------------------------------
-      - name: Check App.js
-        run: |
-          echo "Last lines of App.js:"
-          tail -n 5 App.js
-
-      # --------------------------------
-      # 7. Test production JavaScript bundle
-      # --------------------------------
+      # ==============================
+      # Verify JavaScript bundle
+      # ==============================
       - name: Test production JavaScript bundle
         env:
           NODE_ENV: production
-          CI: 1
-          EXPO_NO_DOCTOR: 1
+          CI: "1"
+          EXPO_NO_DOCTOR: "1"
         run: |
           npx expo export \
             --platform android \
             --output-dir dist
 
-      # --------------------------------
-      # 8. Generate Android project
-      # --------------------------------
+      # ==============================
+      # Generate fresh Android project
+      # ==============================
       - name: Generate Android project
         env:
           NODE_ENV: production
-          EXPO_NO_DOCTOR: 1
+          EXPO_NO_DOCTOR: "1"
         run: |
           npx expo prebuild \
             --platform android \
             --clean \
             --non-interactive
 
-      # --------------------------------
-      # 9. Make Debug APK include JS bundle
-      # --------------------------------
-      - name: Configure Android debug bundle
-        shell: bash
-        run: |
-          python3 <<'PY'
-          from pathlib import Path
-
-          path = Path("android/app/build.gradle")
-
-          if not path.exists():
-              raise SystemExit("android/app/build.gradle not found")
-
-          text = path.read_text()
-
-          if "bundleInDebug true" not in text:
-              marker = "react {"
-              if marker in text:
-                  text = text.replace(
-                      marker,
-                      marker + "\n        bundleInDebug true",
-                      1
-                  )
-                  path.write_text(text)
-                  print("Enabled JavaScript bundling for debug APK.")
-              else:
-                  raise SystemExit(
-                      "Could not find the React Native react {} block."
-                  )
-          else:
-              print("bundleInDebug already enabled.")
-          PY
-
-      # --------------------------------
-      # 10. Build APK
-      # --------------------------------
-      - name: Build APK
+      # ==============================
+      # Build RELEASE APK
+      #
+      # Release automatically bundles
+      # the JavaScript into the APK.
+      # ==============================
+      - name: Build release APK
         working-directory: android
+        env:
+          NODE_ENV: production
         run: |
           chmod +x gradlew
-          ./gradlew :app:assembleDebug \
+
+          ./gradlew :app:assembleRelease \
             --no-daemon \
             --stacktrace
 
-      # --------------------------------
-      # 11. Find APK
-      # --------------------------------
+      # ==============================
+      # Find APK
+      # ==============================
       - name: Find APK
         shell: bash
         run: |
+          echo "Searching for APK..."
+
           find android/app/build/outputs/apk \
             -type f \
             -name "*.apk" \
             -print
 
-      # --------------------------------
-      # 12. Prepare APK
-      # --------------------------------
+      # ==============================
+      # Prepare APK
+      # ==============================
       - name: Prepare APK
         shell: bash
         run: |
@@ -172,18 +144,21 @@ jobs:
             | head -n 1)
 
           if [ -z "$APK" ]; then
-            echo "APK was not found."
+            echo "ERROR: APK not found."
             exit 1
           fi
 
+          echo "Found APK:"
+          echo "$APK"
+
           cp "$APK" artifacts/Civix.apk
 
-          echo "APK prepared:"
+          echo "Prepared APK:"
           ls -lh artifacts/Civix.apk
 
-      # --------------------------------
-      # 13. Upload APK
-      # --------------------------------
+      # ==============================
+      # Upload APK
+      # ==============================
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
