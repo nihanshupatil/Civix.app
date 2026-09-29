@@ -8,74 +8,72 @@ on:
 
 jobs:
   android:
-    name: Build Android APK
+    name: Build Civix Android APK
     runs-on: ubuntu-22.04
 
     steps:
-      # -----------------------------
-      # Checkout
-      # -----------------------------
+
+      # ==============================
+      # CHECKOUT
+      # ==============================
       - name: Checkout
         uses: actions/checkout@v4
 
-      # -----------------------------
-      # Node 18
-      # -----------------------------
+      # ==============================
+      # NODE
+      # ==============================
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 18
 
-      # -----------------------------
-      # Java 17
-      # -----------------------------
+      # ==============================
+      # JAVA
+      # ==============================
       - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
 
-      # -----------------------------
-      # Install dependencies
-      # -----------------------------
+      # ==============================
+      # INSTALL
+      # ==============================
       - name: Install dependencies
         run: |
           npm install --legacy-peer-deps
 
-      # -----------------------------
-      # Fix known App.js syntax
-      # -----------------------------
-      - name: Fix App.js
+      # ==============================
+      # FIX KNOWN APP.JS ERROR
+      # ==============================
+      - name: Fix App.js syntax
+        shell: bash
         run: |
           python3 <<'PY'
           from pathlib import Path
 
-          p = Path("App.js")
+          path = Path("App.js")
 
-          if not p.exists():
+          if not path.exists():
               raise SystemExit("App.js not found")
 
-          text = p.read_text()
+          text = path.read_text()
 
-          # Fix:
-          # StyleSheet.create({...}}
-          # to:
-          # StyleSheet.create({...}});
           if "StyleSheet.create" in text and "marginLeft:7}}" in text:
               text = text.replace(
                   "marginLeft:7}}",
                   "marginLeft:7}});",
                   1
               )
-              p.write_text(text)
+              path.write_text(text)
               print("App.js syntax fixed.")
           else:
-              print("No App.js syntax replacement required.")
+              print("No App.js syntax fix required.")
           PY
 
-      # -----------------------------
-      # Verify JS bundle
-      # -----------------------------
+      # ==============================
+      # TEST METRO BUNDLE
+      # ==============================
       - name: Test JavaScript bundle
         env:
           NODE_ENV: production
@@ -86,9 +84,9 @@ jobs:
             --platform android \
             --output-dir dist
 
-      # -----------------------------
-      # Generate Android project
-      # -----------------------------
+      # ==============================
+      # GENERATE ANDROID
+      # ==============================
       - name: Generate Android project
         env:
           NODE_ENV: production
@@ -99,67 +97,71 @@ jobs:
             --clean \
             --non-interactive
 
-      # -----------------------------
-      # Verify Gradle project
-      # -----------------------------
-      - name: Verify Gradle
-        working-directory: android
+      # ==============================
+      # FORCE JS BUNDLE INTO DEBUG APK
+      # ==============================
+      - name: Configure debug JavaScript bundle
+        shell: bash
         run: |
-          chmod +x gradlew
-          ./gradlew --version
+          python3 <<'PY'
+          from pathlib import Path
 
-      # -----------------------------
-      # Build release APK
-      # -----------------------------
-      - name: Build release APK
+          path = Path("android/app/build.gradle")
+
+          if not path.exists():
+              raise SystemExit("android/app/build.gradle not found")
+
+          text = path.read_text()
+
+          # Locate the React Native configuration block.
+          if "react {" not in text:
+              raise SystemExit(
+                  "Could not find React configuration block."
+              )
+
+          if "bundleInDebug" not in text:
+              text = text.replace(
+                  "react {",
+                  "react {\n        bundleInDebug true",
+                  1
+              )
+
+          path.write_text(text)
+
+          print("Debug JavaScript bundling enabled.")
+          PY
+
+      # ==============================
+      # BUILD DEBUG APK
+      # ==============================
+      - name: Build debug APK
         working-directory: android
         env:
           NODE_ENV: production
-        shell: bash
         run: |
-          set +e
+          chmod +x gradlew
 
-          ./gradlew :app:assembleRelease \
+          ./gradlew :app:assembleDebug \
             --no-daemon \
             --stacktrace \
-            --console=plain \
-            2>&1 | tee ../gradle-build.log
+            --console=plain
 
-          STATUS=${PIPESTATUS[0]}
-
-          echo ""
-          echo "=========================================="
-          echo "GRADLE ERROR SUMMARY"
-          echo "=========================================="
-
-          grep -n -B 8 -A 20 \
-            -E "What went wrong|FAILURE:|Caused by:|Execution failed|Could not .*|Unable to .*|error:" \
-            ../gradle-build.log \
-            | tail -n 150 || true
-
-          echo ""
-          echo "=========================================="
-          echo "END GRADLE ERROR SUMMARY"
-          echo "=========================================="
-
-          exit $STATUS
-
-      # -----------------------------
-      # Find APK
-      # -----------------------------
+      # ==============================
+      # FIND APK
+      # ==============================
       - name: Find APK
-        if: success()
         run: |
+          echo "APK files:"
+
           find android/app/build/outputs/apk \
             -type f \
             -name "*.apk" \
             -print
 
-      # -----------------------------
-      # Prepare APK
-      # -----------------------------
+      # ==============================
+      # PREPARE APK
+      # ==============================
       - name: Prepare APK
-        if: success()
         run: |
           mkdir -p artifacts
 
@@ -169,34 +171,25 @@ jobs:
             | head -n 1)
 
           if [ -z "$APK" ]; then
-            echo "APK not found."
+            echo "ERROR: APK not found."
             exit 1
           fi
 
+          echo "Found:"
+          echo "$APK"
+
           cp "$APK" artifacts/Civix.apk
 
+          echo "Final APK:"
           ls -lh artifacts/Civix.apk
 
-      # -----------------------------
-      # Upload APK
-      # -----------------------------
+      # ==============================
+      # UPLOAD APK
+      # ==============================
       - name: Upload APK
-        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: Civix-APK
           path: artifacts/Civix.apk
           if-no-files-found: error
           retention-days: 30
-
-      # -----------------------------
-      # Upload Gradle log if failed
-      # -----------------------------
-      - name: Upload Gradle diagnostic
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: Gradle-Diagnostic
-          path: gradle-build.log
-          if-no-files-found: ignore
-          retention-days: 7
